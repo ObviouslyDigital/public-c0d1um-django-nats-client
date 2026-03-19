@@ -57,8 +57,6 @@ class Command(BaseCommand):
             loop.close()
 
     async def nats_coroutine(self):
-        namespace = getattr(settings, 'NATS_NAMESPACE', 'default')
-        durable_name = getattr(settings, 'NATS_JETSTREAM_DURABLE_NAME', namespace)
         create_stream = getattr(settings, 'NATS_JETSTREAM_CRATE_STREAM', True)
         stream_config = getattr(settings, 'NATS_JETSTREAM_CONFIG', {})
 
@@ -77,14 +75,19 @@ class Command(BaseCommand):
             return
 
         if self.js is not None and create_stream:
-            print('** Creating stream')
-            stream_config.pop('name', None)
-            stream_config.pop('subjects', None)
-            await self.js.add_stream(
-                name=namespace,
-                subjects=[f'{namespace}.js.>'],
-                **stream_config,
-            )
+            js_namespaces = {
+                data['namespace']
+                for data in default_registry.registry.values()
+                if data['js']
+            }
+            for ns in sorted(js_namespaces):
+                print(f'** Creating stream for namespace: {ns}')
+                config = {k: v for k, v in stream_config.items() if k not in ('name', 'subjects')}
+                await self.js.add_stream(
+                    name=ns,
+                    subjects=[f'{ns}.js.>'],
+                    **config,
+                )
 
         async def callback(msg: Msg):
             data = msg.data.decode()
@@ -113,10 +116,11 @@ class Command(BaseCommand):
                 if self.js is None:
                     continue
 
+                handler_durable = getattr(settings, 'NATS_JETSTREAM_DURABLE_NAME', data['namespace'])
                 full_name_no_dot = full_name.replace('.', '-')
                 psub = await self.js.pull_subscribe(
                     full_name,
-                    f'{durable_name}-{full_name_no_dot}',
+                    f'{handler_durable}-{full_name_no_dot}',
                 )
                 asyncio.ensure_future(fetch(psub))
             else:
